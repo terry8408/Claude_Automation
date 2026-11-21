@@ -111,7 +111,7 @@ rec-on
 ```bash
 curl -fsSL https://raw.githubusercontent.com/terry8408/Claude_Automation/main/rec/install.sh | bash
 source ~/.bashrc
-rec-on                               # 'rec.sh v1.0.0' 이 뜨면 정상
+rec-on                               # 'rec.sh v1.1.0' 이 뜨면 정상
 ```
 
 그리고 **예전에 복사해둔 rec.sh는 지우세요.** 습관적으로 그걸 `source` 하면
@@ -148,7 +148,7 @@ rec.sh는 **파일 하나만 있어도 완결되게** 만들어져 있습니다.
 로그 헤더에 **어느 버전이 만든 기록인지** 찍힙니다.
 
 ```
-##### rec.sh v1.0.0 | session started: 2026-08-12 12:41:00 (/dev/tty1) #####
+##### rec.sh v1.1.0 | session started: 2026-11-21 13:03:34 (/dev/tty1) #####
 ```
 
 자동 업데이트 방식이라 시간이 지나면 "이 로그가 어떤 동작의 산출물인지"가
@@ -173,18 +173,38 @@ rec.sh는 **파일 하나만 있어도 완결되게** 만들어져 있습니다.
 
 | 명령 | 동작 |
 | --- | --- |
-| `source rec.sh` | 이전 로그가 있으면 이어쓸지 새로 만들지 물어봄 |
-| `source rec.sh -n` | 항상 **새 로그** 파일로 시작 (묻지 않음) |
-| `source rec.sh -r` | 항상 최신 로그에 **이어쓰기** (묻지 않음) |
-| `source rec.sh --help` | 도움말 출력 후 종료 |
+| `rec-on` | 이전 로그 목록을 보여주고 어느 것을 이어쓸지 물어봄 |
+| `rec-on -n` | 항상 **새 로그** 파일로 시작 (묻지 않음) |
+| `rec-on -r` | 항상 최신 로그에 **이어쓰기** (묻지 않음) |
+| `rec-on --help` | 도움말 출력 후 종료 |
 | `./rec.sh` | 도움말 출력 후 종료 (위 설명 참고) |
 
-**재부팅한 경우.** 새 셸이 뜨면서 함수가 사라지므로 다시 source 해야 합니다.
-`source rec.sh -r`를 쓰면 이전 로그에 계속 이어서 기록합니다. 세션 경계는
+`rec-on`을 그냥 치면 최근 로그 5개를 보여줍니다. 파일명이 타임스탬프뿐이라
+어떤 작업이었는지 알 수 없으므로, **각 로그의 마지막 명령 3개**를 같이
+보여줍니다.
+
+```
+Previous logs in /root/rec_logs
+  1) 20261121_125000.log        3 cmds    16K  2026-11-21 12:50
+       nvidia-smi -q
+       storcli /call show all
+       smartctl -a /dev/sdd
+  2) 20261121_123801.log        0 cmds    4.0K  2026-11-21 12:38
+       (nothing recorded)
+  n) start a NEW log
+Resume which? [n]
+```
+
+목록은 **최종 수정 시각 순**입니다 — 오래된 로그에 이어쓰면 그게 맨 위로
+올라옵니다. 5개로 제한한 이유는 한 항목이 4줄이라, 그 이상이면 80x25 물리
+콘솔에서 프롬프트가 화면 밖으로 밀려나기 때문입니다.
+
+**재부팅한 경우.** 새 셸이 뜨면서 함수가 사라지므로 `rec-on`을 다시 해야
+합니다. `rec-on -r`를 쓰면 이전 로그에 계속 이어서 기록합니다. 세션 경계는
 아래 구분선으로 표시되어 나중에 봐도 어디서 끊겼는지 알 수 있습니다.
 
 ```
-##### session resumed: 2026-07-08 13:00:00 (/dev/tty1) #####
+##### rec.sh v1.1.0 | session resumed: 2026-11-21 13:00:00 (/dev/tty1) #####
 ```
 
 **로그 위치.** `$HOME/rec_logs/` 고정 절대 경로라 어느 디렉터리에서
@@ -220,6 +240,36 @@ run 'dmesg | tail -50 > /tmp/dmesg.txt; wc -l /tmp/dmesg.txt'
 따옴표가 없으면 바깥 셸이 `run`을 호출하기 **전에** 파이프라인을 먼저
 쪼개버립니다. 그러면 첫 `|` 앞부분만 기록기에 전달되고 나머지는 로그에
 아예 남지 않습니다.
+
+### 따옴표를 빼먹으면 경고합니다
+
+이게 위험한 이유는 **에러가 안 나기 때문**입니다. 화면에는 제대로 걸러진
+결과가 보이는데, 로그에는 명령줄도 출력도 틀린 게 남습니다. 나중에 로그를
+열어볼 때야 — 장비를 이미 반납한 뒤일 수도 있고 — 발견됩니다.
+
+그래서 `run`이 자기 stdout이 파이프인지 보고 그 자리에서 알려줍니다.
+
+```
+$ run nvidia-smi -q | egrep -i "Serial|Bus"
+rec: WARNING  the shell split this line at '|' before run saw it.
+rec:          only the part before '|' is recorded, unfiltered.
+rec:          record it as one unit:
+rec:            run 'nvidia-smi -q | egrep -i "Serial|Bus"'
+```
+
+**고친 명령을 그대로 보여주니** 복사해서 다시 실행하면 됩니다. 로그에도
+결함이 기록되어, 증거가 스스로 불완전함을 신고합니다.
+
+```
+##### INCOMPLETE: line was split at a pipe; output below is unfiltered #####
+```
+
+경고는 stderr로 나가므로 파이프로 넘어가는 출력을 오염시키지 않습니다.
+`run cmd > file` 같은 **정상적인 파일 리다이렉트는 경고하지 않습니다**
+(stdout이 FIFO인지로 구분).
+
+파이프라인의 뒷부분은 `run` 안에서 복구할 방법이 없습니다. 셸이 함수에
+전달조차 하지 않기 때문입니다. 그래서 자동으로 고치지 않고 알려만 줍니다.
 
 ### 꼭 기억할 따옴표 규칙
 
@@ -327,6 +377,57 @@ apt install colorized-logs      # Debian / Ubuntu
 
 출력은 화면과 파일에 **동시에** 기록되므로(`tee -a`), 결과를 실시간으로
 보면서 작업할 수 있습니다.
+
+---
+
+## 잘못 기록한 명령 지우기
+
+오타를 치거나 엉뚱한 명령을 기록했을 때 `rec-undo`로 지웁니다.
+
+```bash
+rec-undo
+```
+
+최근 기록 5개를 **출력 10줄까지 미리보기**와 함께 보여주고, 어떤 걸 지울지
+물어봅니다.
+
+```
+Last 3 of 3 recorded commands in 20261121_130334.log
+
+  [1] $ nvidia-smi
+      | Sat Nov 21 13:03:39 2026
+      | +------------------------------------------+
+      ... (9 more lines)
+
+  [2] $ nvidia-sm -q
+      | Command 'nvidia-sm' not found
+
+  [3] $ dmidecode -t system
+      | # dmidecode 3.3
+      ... (9 more lines)
+
+Delete which?  e.g.  2    several:  1 3  or  1,3    (Enter to cancel) 2
+```
+
+지우기 전에 대상을 한 번 더 보여주고 확인받습니다. 띄어쓰기(`1 3`)와
+쉼표(`1,3`) 둘 다 되고, 잘못 입력하면 목록이 화면에 그대로 있으니 종료하지
+않고 다시 물어봅니다. Enter는 취소입니다.
+
+**항목 경계는 `$ `로 시작하는 줄을 기준으로 찾습니다.** 출력에 `$ `로
+시작하는 줄이 있으면 오인할 수 있어서, ① 지울 내용을 전부 보여주고
+확인받고 ② 덮어쓰기 전에 `.bak`을 남깁니다. 보여준 5개 범위 밖은 선택할 수
+없으므로 안 본 것이 지워지는 일은 없습니다.
+
+```
+deleted 1 entry(ies). previous log kept as 20261121_130334.log.bak
+  (that backup is removed by rec-off or by starting a new log)
+```
+
+`.bak`은 **임시 안전망이지 보관본이 아닙니다.** 증거 로그의 낡은 사본이
+쌓이면 나중에 읽을 때 오히려 해가 되므로, `rec-off` 할 때와 새 로그를 시작할
+때 자동으로 지워집니다. **이어쓰기(resume) 중인 로그의 `.bak`은 유지됩니다**
+— 그 작업은 아직 진행 중이니까요. 보관하려면 세션을 끝내기 전에 다른 곳으로
+복사하세요.
 
 ---
 

@@ -119,7 +119,7 @@ help text is embedded so `rec-help` works without these documents.
 Every log header records the version that produced it:
 
 ```
-##### rec.sh v1.0.0 | session started: 2026-08-12 12:41:00 (/dev/tty1) #####
+##### rec.sh v1.1.0 | session started: 2026-11-21 13:03:34 (/dev/tty1) #####
 ```
 
 Installations update themselves, so without this you could not tell
@@ -148,11 +148,30 @@ The script detects the difference by comparing `$0` with
 
 | Command | Behaviour |
 | --- | --- |
-| `source rec.sh` | If a previous log exists, asks whether to resume it or start a new one |
-| `source rec.sh -n` | Always start a **new** log file, no prompt |
-| `source rec.sh -r` | Always **resume** the most recent log, no prompt |
-| `source rec.sh --help` | Print the help text and stop |
+| `rec-on` | Lists previous logs and asks which one to resume |
+| `rec-on -n` | Always start a **new** log file, no prompt |
+| `rec-on -r` | Always **resume** the most recent log, no prompt |
+| `rec-on --help` | Print the help text and stop |
 | `./rec.sh` | Print the help text and stop (see above) |
+
+A timestamp filename says nothing about what was being investigated, so
+the list shows **the last three commands of each log**:
+
+```
+Previous logs in /root/rec_logs
+  1) 20261121_125000.log        3 cmds    16K  2026-11-21 12:50
+       nvidia-smi -q
+       storcli /call show all
+       smartctl -a /dev/sdd
+  2) 20261121_123801.log        0 cmds    4.0K  2026-11-21 12:38
+       (nothing recorded)
+  n) start a NEW log
+Resume which? [n]
+```
+
+Ordering is by modification time, so a log you resumed moves to the top.
+It is capped at five because each entry takes four lines, and more than
+that pushes the prompt off an 80x25 console.
 
 A reboot starts a fresh shell, so the functions are gone and you must
 source again. Use `source rec.sh -r` to keep appending to the previous
@@ -195,6 +214,37 @@ run 'dmesg | tail -50 > /tmp/dmesg.txt; wc -l /tmp/dmesg.txt'
 Without the quotes the outer shell splits the pipeline *before* `run` is
 called, so only the part before the first `|` reaches the recorder and
 the rest never appears in the log.
+
+### Forgetting the quotes is warned about
+
+What makes this dangerous is that it is not an error. The screen shows
+correctly filtered output while the log keeps the wrong command *and*
+its unfiltered output — discovered only when the log is read back,
+possibly after the hardware has gone.
+
+So `run` checks whether its own stdout is a pipe and says so on the spot:
+
+```
+$ run nvidia-smi -q | egrep -i "Serial|Bus"
+rec: WARNING  the shell split this line at '|' before run saw it.
+rec:          only the part before '|' is recorded, unfiltered.
+rec:          record it as one unit:
+rec:            run 'nvidia-smi -q | egrep -i "Serial|Bus"'
+```
+
+It prints the command you meant, ready to copy. The log records the
+defect too, so the evidence reports its own incompleteness:
+
+```
+##### INCOMPLETE: line was split at a pipe; output below is unfiltered #####
+```
+
+The warning goes to stderr, so it never pollutes output flowing down the
+pipe, and a plain file redirect (`run cmd > file`) is left alone — a pipe
+is told apart from a file by testing stdout for a FIFO.
+
+The tail of the pipeline cannot be recovered inside `run`: the shell does
+not pass it to the function at all. Hence a warning rather than a fix.
 
 ### The quoting rule worth memorising
 
@@ -307,6 +357,50 @@ Output is written to the screen and the file at the same time (`tee -a`),
 so you see results live while they are recorded.
 
 ---
+
+## Removing a wrongly recorded command
+
+For a typo or a command that should not stay in the evidence:
+
+```bash
+rec-undo
+```
+
+It shows the last five entries, each with up to 10 lines of its output,
+and asks which to drop:
+
+```
+Last 3 of 3 recorded commands in 20261121_130334.log
+
+  [1] $ nvidia-smi
+      | Sat Nov 21 13:03:39 2026
+      ... (9 more lines)
+
+  [2] $ nvidia-sm -q
+      | Command 'nvidia-sm' not found
+
+  [3] $ dmidecode -t system
+      | # dmidecode 3.3
+      ... (9 more lines)
+
+Delete which?  e.g.  2    several:  1 3  or  1,3    (Enter to cancel) 2
+```
+
+Spaces and commas both separate numbers. A bad entry re-asks rather than
+exiting, since the list is still on screen. Enter cancels. The selection
+is shown once more and confirmed before anything is written.
+
+Entry boundaries are found by looking for lines starting with `$ `, which
+output could in principle imitate. Two things guard against that: every
+deletion is displayed in full and confirmed, and the previous log is kept
+as `<name>.bak`. Only entries from the list above can be chosen, so
+nothing unseen is ever removed.
+
+That `.bak` is a short-term safety net, not an archive — stale near-copies
+of evidence are worse than useless when reading logs back, so it is
+removed by `rec-off` and when a new log starts. **A resumed log keeps its
+`.bak`**, since that work is still in progress. To keep one, copy it
+elsewhere before ending the session.
 
 ## Stopping
 

@@ -72,7 +72,7 @@ confirm() {
   # even when the process has no controlling terminal, and the open then
   # fails with ENXIO mid-prompt.
   if { : < /dev/tty; } 2>/dev/null; then
-    printf '%s [y/N] ' "$1" > /dev/tty
+    printf '%s [y/n] ' "$1" > /dev/tty
     local ans=""
     read -r ans < /dev/tty || return 1
     case "$ans" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac

@@ -20,7 +20,7 @@
 # every log header, so a log always states which version produced it --
 # necessary because installations fetch this file from main and update
 # themselves silently.
-REC_VERSION="1.0.0"
+REC_VERSION="1.1.0"
 
 # ---- help ----
 rec-help() {
@@ -32,7 +32,9 @@ rec-help() {
   prefix only the commands you want to keep as RMA evidence.
 
 [Start]
-  source rec.sh        if a previous log exists, asks resume-or-new
+  source rec.sh        lists previous logs (newest first, with command
+                       counts and dates) and asks which to resume, or
+                       'n' for a new one
   source rec.sh -n     always start a NEW log file (no prompt)
   source rec.sh -r     always RESUME the latest log (no prompt)
   * Running ./rec.sh directly only prints this help: the functions
@@ -108,12 +110,34 @@ rec-help() {
   single argument is parsed as a command line:
       run '"/opt/my tool.sh" --flag'
 
+  Forgetting the quotes is not an error, it just records the wrong
+  thing: the shell hands 'run' only the part before '|', so the log
+  keeps that command with its output UNFILTERED and the rest of the
+  pipeline missing -- while the screen still looks correct. rec detects
+  this, prints the command you meant, and marks the log entry
+  INCOMPLETE. The tail of the pipeline cannot be recovered from inside
+  the function, so re-run it quoted.
+
+[Undo]  mistyped or wrong command recorded?
+  rec-undo          shows the last 5 recorded commands with the first
+                    10 lines of their output, asks which to delete,
+                    confirms, then rewrites the log. The previous log
+                    is kept as <name>.bak.
+                      2      delete entry 2
+                      1 3    delete entries 1 and 3
+                      1,3    the same -- spaces or commas both work
+  * That .bak is a short-term safety net, not an archive: it is deleted
+    by rec-off and when a new log is started, so stale near-copies of
+    the evidence do not pile up. A RESUMED log keeps its .bak. To keep
+    one, copy it somewhere else before ending the session.
+
 [Check]
   echo "$RECLOG"    current log file path
   cat  "$RECLOG"    show everything recorded so far
 
 [Stop]  (without exit / Ctrl+D)
   rec-off           removes functions/vars only; log files remain
+                    (run, rec-undo, rec-help, rec-off and $RECLOG)
 
 [Log location]
   $HOME/rec_logs/   fixed absolute path (same no matter where you
@@ -149,33 +173,106 @@ if [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
   return 0
 fi
 
+# ---- drop rec-undo backups ----
+# The .bak rec-undo leaves behind is a short-term safety net. Keeping
+# them forever litters the log directory with stale near-copies of the
+# evidence, which is worse than useless when reading logs back, so they
+# are cleared when a session ends or a new log starts. A resumed log
+# keeps its .bak: that work is still in progress.
+# Defined here because the log-selection code below already needs it.
+__REC_CLEAN_BAK() {
+  local dir="$1" f n=0
+  [ -n "$dir" ] && [ -d "$dir" ] || return 0
+  for f in "$dir"/*.log.bak; do
+    [ -e "$f" ] || continue
+    rm -f "$f" && n=$((n + 1))
+  done
+  [ "$n" -gt 0 ] && printf 'removed %d rec-undo backup(s)\n' "$n"
+  return 0
+}
+
 # ---- choose log file: new vs resume ----
 REC_DIR="${REC_DIR:-$HOME/rec_logs}"
 mkdir -p "$REC_DIR"
 
-# latest log = last by name; timestamp names make name-sort == time-sort
-__REC_LATEST="$(ls -1 "$REC_DIR"/*.log 2>/dev/null | tail -1)"
+# Most recent first, by mtime: a resumed old log sorts ahead of a newer
+# but untouched one, which name-sorting would get wrong.
+__REC_LIST="$(ls -1t "$REC_DIR"/*.log 2>/dev/null | head -5)"
+__REC_LATEST="$(printf '%s\n' "$__REC_LIST" | head -1)"
 
 __REC_MODE="ask"
 [ "$1" = "-n" ] && __REC_MODE="new"
 [ "$1" = "-r" ] && __REC_MODE="resume"
 
+__REC_PICK=""
 if [ "$__REC_MODE" = "ask" ] && [ -n "$__REC_LATEST" ]; then
-  printf 'Previous log found: %s\n' "$__REC_LATEST"
-  printf 'Resume it, or start a new one? [r/N] '
-  read -r __REC_ANS
-  case "$__REC_ANS" in
-    r|R) __REC_MODE="resume" ;;
-    *)   __REC_MODE="new" ;;
-  esac
+  printf 'Previous logs in %s\n' "$REC_DIR"
+  __REC_I=0
+  while IFS= read -r __REC_F; do
+    [ -n "$__REC_F" ] || continue
+    __REC_I=$((__REC_I + 1))
+    # grep -c prints 0 AND exits 1 when nothing matches, so a '|| echo 0'
+    # fallback would append a second 0 and break the column alignment.
+    __REC_CNT="$(grep -c '^\$ ' "$__REC_F" 2>/dev/null)"
+    [ -n "$__REC_CNT" ] || __REC_CNT=0
+    printf '  %d) %-24s %3s cmds  %6s  %s\n' \
+      "$__REC_I" "${__REC_F##*/}" "$__REC_CNT" \
+      "$(du -h "$__REC_F" 2>/dev/null | cut -f1)" \
+      "$(date -r "$__REC_F" '+%Y-%m-%d %H:%M' 2>/dev/null)"
+    # A timestamp filename says nothing about what was being looked at,
+    # so show where each log left off.
+    if [ "$__REC_CNT" -gt 0 ]; then
+      grep '^\$ ' "$__REC_F" 2>/dev/null | tail -3 | cut -c3- \
+      | while IFS= read -r __REC_C; do
+          if [ "${#__REC_C}" -gt 58 ]; then
+            printf '       %.58s...\n' "$__REC_C"
+          else
+            printf '       %s\n' "$__REC_C"
+          fi
+        done
+    else
+      printf '       (nothing recorded)\n'
+    fi
+  done <<EOF
+$__REC_LIST
+EOF
+  printf '  n) start a NEW log\n'
+
+  while :; do
+    # -e gives readline editing, so backspace erases instead of showing ^H
+    read -e -r -p 'Resume which? [n] ' __REC_ANS
+    case "$__REC_ANS" in
+      ''|n|N) __REC_MODE="new"; break ;;
+      *[!0-9]*) printf '  enter a number from the list, or n\n' ;;
+      *)
+        if [ "$__REC_ANS" -ge 1 ] 2>/dev/null && [ "$__REC_ANS" -le "$__REC_I" ]; then
+          __REC_PICK="$(printf '%s\n' "$__REC_LIST" | sed -n "${__REC_ANS}p")"
+          __REC_MODE="resume"
+          break
+        fi
+        printf '  no such entry: %s\n' "$__REC_ANS"
+        ;;
+    esac
+  done
 fi
 
-if [ "$__REC_MODE" = "resume" ] && [ -n "$__REC_LATEST" ]; then
-  export RECLOG="$__REC_LATEST"
+# -r resumes the most recent; an explicit pick from the list wins
+[ "$__REC_MODE" = "resume" ] && [ -z "$__REC_PICK" ] && __REC_PICK="$__REC_LATEST"
+
+if [ "$__REC_MODE" = "resume" ] && [ -n "$__REC_PICK" ]; then
+  export RECLOG="$__REC_PICK"
   __REC_EVENT="session resumed"
 else
   export RECLOG="$REC_DIR/$(date +%Y%m%d_%H%M%S).log"
+  # Two starts inside the same second would otherwise collide, and a log
+  # chosen as NEW would silently append to the previous investigation.
+  if [ -e "$RECLOG" ]; then
+    __REC_N=2
+    while [ -e "${RECLOG%.log}_${__REC_N}.log" ]; do __REC_N=$((__REC_N + 1)); done
+    RECLOG="${RECLOG%.log}_${__REC_N}.log"
+  fi
   __REC_EVENT="session started"
+  __REC_CLEAN_BAK "$REC_DIR"        # new log: nothing left to undo
 fi
 
 # Header on both paths: a resumed log that was updated in between then
@@ -185,7 +282,8 @@ printf '\n##### rec.sh v%s | %s: %s (%s) #####\n' \
        "$REC_VERSION" "$__REC_EVENT" "$(date '+%Y-%m-%d %H:%M:%S')" "$__REC_TTY" \
        >> "$RECLOG"
 
-unset __REC_MODE __REC_LATEST __REC_ANS __REC_TTY __REC_EVENT
+unset __REC_MODE __REC_LATEST __REC_ANS __REC_TTY __REC_EVENT \
+      __REC_LIST __REC_PICK __REC_I __REC_F __REC_N __REC_CNT __REC_C
 
 # ---- output stripper: ansi2txt if present, else passthrough ----
 if command -v ansi2txt >/dev/null 2>&1; then
@@ -225,6 +323,41 @@ __REC_FMT() {
   printf '%s' "${out# }"
 }
 
+# ---- unquoted-pipeline detector ----
+# 'run cmd | grep x' without quotes is split by the shell before run is
+# called, so the tail of the pipeline never reaches this function and
+# cannot be recovered: what lands in the log is the first stage only,
+# with its output UNFILTERED. That is silent and the screen still looks
+# right, so the mistake would surface only when reading the log later.
+# Detect it and say so instead.
+#
+# A pipe is told apart from a plain file redirect ('run cmd > f', which
+# is legitimate) by testing stdout for a FIFO.
+__REC_PIPE_WARN() {
+  [ -t 1 ] && return 0
+  [ -p /dev/stdout ] || return 0
+
+  local typed=""
+  # Read-only use of history: recovering the text is safe, whereas
+  # re-executing it would run commands twice.
+  typed="$(HISTTIMEFORMAT= history 1 2>/dev/null \
+           | sed 's/^[[:space:]]*[0-9][0-9]*[[:space:]]*//')"
+  {
+    echo "rec: WARNING  the shell split this line at '|' before run saw it."
+    echo "rec:          only the part before '|' is recorded, unfiltered."
+    case "$typed" in
+      run\ *\|*) echo "rec:          record it as one unit:"
+                 echo "rec:            run '${typed#run }'" ;;
+      *)         echo "rec:          quote the whole command: run 'cmd | ...'" ;;
+    esac
+  } >&2
+
+  # Straight to the file, not through the tee pipeline: anything written
+  # to stdout here would be fed to the downstream command.
+  printf '\n##### INCOMPLETE: line was split at a pipe; output below is unfiltered #####\n' \
+    >> "$RECLOG"
+}
+
 # ---- record function ----
 run() {
   local __rec_line
@@ -233,16 +366,146 @@ run() {
   else
     __rec_line="$(__REC_FMT "$@")"
   fi
+  __REC_PIPE_WARN
   {
     printf '\n$ %s\n' "$__rec_line"    # command: straight from args (never corrupted)
     __REC_EXEC "$@" 2>&1 | __REC_STRIP # output: color/control chars stripped
   } | tee -a "$RECLOG"                 # screen + file at the same time
 }
 
+# ---- undo: drop a recorded entry ----
+# For mistyped or wrong commands that should not stay in the evidence.
+# Entry boundaries are found heuristically ('$ ' starts a command, a
+# '#####' header ends one), so every deletion is shown in full and
+# confirmed first, and the previous log is kept as <name>.bak.
+rec-undo() {
+  local log="${RECLOG:-}"
+  [ -n "$log" ] && [ -f "$log" ] || { echo "rec-undo: no active log" >&2; return 1; }
+
+  local -a bline=() bcmd=()
+  local ln num rest
+  while IFS= read -r ln; do
+    num="${ln%%:*}"; rest="${ln#*:}"
+    bline+=("$num")
+    case "$rest" in '$ '*) bcmd+=(1) ;; *) bcmd+=(0) ;; esac
+  done < <(grep -n -e '^\$ ' -e '^##### ' "$log")
+
+  local total; total="$(wc -l < "$log")"
+
+  local -a estart=() eend=() ecmd=()
+  local i j
+  for i in "${!bline[@]}"; do
+    [ "${bcmd[$i]}" = 1 ] || continue
+    j=$((i + 1))
+    estart+=("${bline[$i]}")
+    if [ -n "${bline[$j]:-}" ]; then eend+=("$(( ${bline[$j]} - 1 ))"); else eend+=("$total"); fi
+    ecmd+=("$(sed -n "${bline[$i]}p" "$log" | cut -c3-)")
+  done
+
+  local count=${#estart[@]}
+  [ "$count" -gt 0 ] || { echo "rec-undo: nothing recorded in ${log##*/}" >&2; return 1; }
+
+  local first=$((count - 5)); [ "$first" -lt 0 ] && first=0
+  printf 'Last %d of %d recorded commands in %s\n' \
+         "$((count - first))" "$count" "${log##*/}"
+
+  local s e nout
+  for ((i = first; i < count; i++)); do
+    printf '\n  [%d] $ %s\n' "$((i + 1))" "${ecmd[$i]}"
+    s=$(( ${estart[$i]} + 1 )); e=${eend[$i]}
+    if [ "$e" -ge "$s" ]; then
+      nout="$(sed -n "${s},${e}p" "$log" | grep -cv '^[[:space:]]*$')"
+      if [ "$nout" -gt 0 ]; then
+        sed -n "${s},${e}p" "$log" | grep -v '^[[:space:]]*$' | head -10 | sed 's/^/      | /'
+        [ "$nout" -gt 10 ] && printf '      | ... (%d more lines)\n' "$((nout - 10))"
+      else
+        printf '      | (no output)\n'
+      fi
+    else
+      printf '      | (no output)\n'
+    fi
+  done
+
+  local ans tok seen bad
+  local -a sel=()
+  printf '\n'
+  while :; do
+    sel=(); bad=0
+    read -e -r -p 'Delete which?  e.g.  2    several:  1 3  or  1,3    (Enter to cancel) ' ans
+    [ -n "$ans" ] || { echo "rec-undo: cancelled"; return 0; }
+
+    # Commas are what people reach for first, so take 1,3 as 1 3.
+    for tok in ${ans//,/ }; do
+      case "$tok" in
+        *[!0-9]*) printf '  not a number: %s\n' "$tok"; bad=1; break ;;
+      esac
+      if [ "$tok" -lt $((first + 1)) ] || [ "$tok" -gt "$count" ]; then
+        printf '  %s is not in the list above\n' "$tok"; bad=1; break
+      fi
+      seen=0
+      for s in "${sel[@]}"; do [ "$s" = "$tok" ] && seen=1 && break; done
+      [ "$seen" = 1 ] || sel+=("$tok")
+    done
+
+    # A bad entry re-asks instead of dropping out: the list above is
+    # still on screen, and retyping the whole command to see it again
+    # is needless.
+    [ "$bad" = 0 ] && [ "${#sel[@]}" -gt 0 ] && break
+  done
+
+  printf '\nabout to delete:\n'
+  for tok in "${sel[@]}"; do printf '  [%s] $ %s\n' "$tok" "${ecmd[$((tok - 1))]}"; done
+  # Lowercase both: a capital N reads as "type a capital letter" to
+  # plenty of people, which is not what the convention means.
+  read -e -r -p 'Delete permanently? [y/n] ' ans
+  case "$ans" in
+    y|Y|yes|YES) ;;
+    *) echo "rec-undo: cancelled"; return 0 ;;
+  esac
+
+  cp -p "$log" "$log.bak" || { echo "rec-undo: backup failed, nothing changed" >&2; return 1; }
+
+  local del; del="$(IFS=,; printf '%s' "${sel[*]}")"
+  if awk -v del="$del" '
+      BEGIN { n = split(del, a, ","); for (i = 1; i <= n; i++) kill[a[i] + 0] = 1 }
+      {
+        if ($0 ~ /^\$ /) {
+          c++
+          # drop this entry together with the blank line separating it
+          if (c in kill) { ink = 1; if (held > 0) held--; next }
+          ink = 0
+        } else if ($0 ~ /^##### /) {
+          ink = 0
+        } else if ($0 == "") {
+          held++                 # may separate the next entry: decided below
+          next
+        }
+        # A real line inside a deleted entry means the blanks buffered so
+        # far were its own output, not a separator for what follows.
+        if (ink) { held = 0; next }
+        for (k = 0; k < held; k++) print ""
+        held = 0
+        print
+      }
+      END { for (k = 0; k < held; k++) print "" }
+    ' "$log" > "$log.tmp" && cat "$log.tmp" > "$log"; then
+    rm -f "$log.tmp"
+    printf 'deleted %d entry(ies). previous log kept as %s.bak\n' \
+           "${#sel[@]}" "${log##*/}"
+    printf '  (that backup is removed by rec-off or by starting a new log)\n'
+  else
+    rm -f "$log.tmp"
+    echo "rec-undo: rewrite failed; restore with: cp '$log.bak' '$log'" >&2
+    return 1
+  fi
+}
+
 # ---- teardown (no exit / Ctrl+D needed) ----
 rec-off() {
+  __REC_CLEAN_BAK "${REC_DIR:-${RECLOG%/*}}"
   unset RECLOG REC_VERSION
-  unset -f run __REC_EXEC __REC_FMT __REC_STRIP rec-help rec-off
+  unset -f run __REC_EXEC __REC_FMT __REC_STRIP __REC_PIPE_WARN \
+           __REC_CLEAN_BAK rec-help rec-undo rec-off
   echo "recorder off (log files are kept on disk)"
 }
 
