@@ -119,7 +119,7 @@ help text is embedded so `rec-help` works without these documents.
 Every log header records the version that produced it:
 
 ```
-##### rec.sh v1.1.0 | session started: 2026-11-21 13:03:34 (/dev/tty1) #####
+##### rec.sh v1.1.1 | session started: 2026-11-21 13:03:34 (/dev/tty1) #####
 ```
 
 Installations update themselves, so without this you could not tell
@@ -295,16 +295,37 @@ run '"/opt/my tool.sh" --flag'
 - **One argument** — treated as a command *line* and evaluated, so
   pipes, redirects and other shell syntax work. Logged verbatim.
 - **Several arguments** — passed straight to `command`, which needs no
-  quoting and cannot re-split the arguments. Logged with the quoting
-  restored (via `printf %q`) so the recorded line stays replayable:
+  quoting and cannot re-split the arguments. The quoting is restored in
+  the log, so the recorded line stays replayable:
 
   ```
   run grep -c "Chassis Serial" file
-  →  $ grep -c Chassis\ Serial file
+  →  $ grep -c 'Chassis Serial' file
   ```
 
   Only arguments that need quoting get it, so ordinary commands look
   unchanged in the log.
+
+  The outer shell strips quotes before `run` is called, so the quote
+  character you typed cannot be recovered: `"..."` is always logged as
+  `'...'`. That is deliberate. Single quotes are what the quoting rule
+  above tells you to use, and unlike `"..."` they cannot re-expand
+  `$VAR` or `` `cmd` `` if the line is replayed later.
+
+  Since 1.1.1 the log uses `'...'` instead of per-character backslash
+  escaping. Both replay identically, but the old form did not read as
+  the command that ran — which matters for grep patterns, the thing
+  this tool records most:
+
+  ```
+  run grep -E "(Serial|Bus).*[0-9]" file
+  before  $ grep -E \(Serial\|Bus\).\*\[0-9\] file   # reads as another regex
+  now     $ grep -E '(Serial|Bus).*[0-9]' file
+  ```
+
+  An argument containing a literal `'`, a newline or a control
+  character still falls back to `$'...'` escaping, which keeps the
+  whole entry on one line.
 
 The command text is taken from the shell's arguments, never scraped from
 the screen, so tab-completion, arrow-key editing and paste cannot

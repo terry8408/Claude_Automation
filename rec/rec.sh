@@ -20,7 +20,7 @@
 # every log header, so a log always states which version produced it --
 # necessary because installations fetch this file from main and update
 # themselves silently.
-REC_VERSION="1.1.0"
+REC_VERSION="1.1.1"
 
 # ---- help ----
 rec-help() {
@@ -311,13 +311,39 @@ __REC_EXEC() {
 # `grep -c Chassis Serial f`, which means something else when replayed.
 # Re-quote only the arguments that need it, so the logged line stays
 # both readable and copy-paste accurate.
+#
+# Quote with '...' rather than printf %q. Both replay correctly, but %q
+# escapes character by character, and this tool is used almost entirely
+# on grep/egrep patterns full of regex metacharacters, where the result
+# no longer reads as the pattern that ran:
+#     typed  run grep -E "(Serial|Bus).*[0-9]" f
+#     %q     grep -E \(Serial\|Bus\).\*\[0-9\] f     <- reads as another regex
+#     '...'  grep -E '(Serial|Bus).*[0-9]' f         <- same as typed
+# The log is evidence that gets read by people, so the rendering has to
+# survive being read, not just being pasted back into a shell.
+#
+# The outer shell strips quotes before run is called, so the quotes the
+# user typed cannot be recovered; "..." is therefore logged as '...'.
+# Single quotes are the right canonical form: they are what rec-help
+# tells people to use, and unlike "..." they cannot re-expand $VAR or
+# `cmd` if the line is ever replayed.
 __REC_FMT() {
   local out= a
   for a in "$@"; do
     case $a in
-      '')                       out="$out ''" ;;
-      *[!A-Za-z0-9_.,:=@%+/-]*) out="$out $(printf '%q' "$a")" ;;
-      *)                        out="$out $a" ;;
+      '')
+        out="$out ''" ;;
+      # A literal ' cannot go inside '...', and a newline or other
+      # control character would split the entry across lines and break
+      # the one-command-per-'$ '-line format that rec-undo and the log
+      # list depend on. Leave those two to %q, which escapes a newline
+      # as $'\n' and keeps the entry on one line.
+      *\'*|*[[:cntrl:]]*)
+        out="$out $(printf '%q' "$a")" ;;
+      *[!A-Za-z0-9_.,:=@%+/-]*)
+        out="$out '$a'" ;;
+      *)
+        out="$out $a" ;;
     esac
   done
   printf '%s' "${out# }"
