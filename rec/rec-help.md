@@ -119,7 +119,7 @@ help text is embedded so `rec-help` works without these documents.
 Every log header records the version that produced it:
 
 ```
-##### rec.sh v1.1.1 | session started: 2026-11-21 13:03:34 (/dev/tty1) #####
+##### rec.sh v1.2.0 | session started: 2026-11-21 13:03:34 (/dev/tty1) #####
 ```
 
 Installations update themselves, so without this you could not tell
@@ -215,36 +215,61 @@ Without the quotes the outer shell splits the pipeline *before* `run` is
 called, so only the part before the first `|` reaches the recorder and
 the rest never appears in the log.
 
-### Forgetting the quotes is warned about
+### Forgetting the quotes is refused
 
 What makes this dangerous is that it is not an error. The screen shows
-correctly filtered output while the log keeps the wrong command *and*
-its unfiltered output — discovered only when the log is read back,
-possibly after the hardware has gone.
+correctly filtered output while the first stage alone is what reached
+the recorder — so recording it would file that command's full
+unfiltered output as evidence, under a command line nobody typed.
 
-So `run` checks whether its own stdout is a pipe and says so on the spot:
+So `run` checks whether its own stdout is a pipe and refuses the line:
 
 ```
 $ run nvidia-smi -q | egrep -i "Serial|Bus"
-rec: WARNING  the shell split this line at '|' before run saw it.
-rec:          only the part before '|' is recorded, unfiltered.
-rec:          record it as one unit:
-rec:            run 'nvidia-smi -q | egrep -i "Serial|Bus"'
+rec: REFUSED   the shell split this line at '|' before run saw it.
+rec:           nothing was run, and nothing was recorded.
+rec:           retype it with the whole command quoted:
+rec:             run 'nvidia-smi -q | egrep -i "Serial|Bus"'
 ```
 
-It prints the command you meant, ready to copy. The log records the
-defect too, so the evidence reports its own incompleteness:
+**Nothing executed and the log was not touched**, so retyping the
+suggested line is the whole fix — there is no state to undo and no
+half-finished command. The suggestion adapts to the quotes already in
+the command, so it is always a line that works as printed:
 
-```
-##### INCOMPLETE: line was split at a pipe; output below is unfiltered #####
-```
+| the command contains | suggested as |
+|---|---|
+| no quotes | `run 'cmd \| grep x'` |
+| `'...'` | `run "cmd \| grep 'x'"` |
+| `"..."` | `run 'cmd \| grep "x"'` |
 
-The warning goes to stderr, so it never pollutes output flowing down the
+The message goes to stderr, so it never pollutes output flowing down the
 pipe, and a plain file redirect (`run cmd > file`) is left alone — a pipe
 is told apart from a file by testing stdout for a FIFO.
 
-The tail of the pipeline cannot be recovered inside `run`: the shell does
-not pass it to the function at all. Hence a warning rather than a fix.
+Until 1.1.1 the line was run anyway and the entry tagged
+`##### INCOMPLETE ... #####`. That left a wrong entry in the evidence
+file that had to be deleted with `rec-undo` afterwards, so the log was
+dirty by default. Refusing keeps the log clean.
+
+### Why the quotes cannot be added for you
+
+The tail of the pipeline cannot be recovered inside `run`: by the time
+any shell function runs, the shell has already parsed and split the
+line, and the downstream command is a separate process that was
+started independently.
+
+Adding the quotes earlier — from a readline binding on Enter, before
+the shell parses the line — does work, and was tested. It was not
+adopted because the rewritten line is what lands in **history**:
+recalling it with the up arrow or `Ctrl-R` feeds the already-quoted
+line back in, it gets quoted a second time, and the command breaks.
+Telling an already-quoted line from one that needs quoting means
+reimplementing the shell's own quote parsing inside the script.
+
+Multi-line input (a heredoc, or a trailing `\`) breaks under that
+scheme too: the wrap stops the shell continuing the line, and the
+follow-up lines execute as bare commands.
 
 ### The quoting rule worth memorising
 

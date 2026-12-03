@@ -111,7 +111,7 @@ rec-on
 ```bash
 curl -fsSL https://raw.githubusercontent.com/terry8408/Claude_Automation/main/rec/install.sh | bash
 source ~/.bashrc
-rec-on                               # 'rec.sh v1.1.1' 이 뜨면 정상
+rec-on                               # 'rec.sh v1.2.0' 이 뜨면 정상
 ```
 
 그리고 **예전에 복사해둔 rec.sh는 지우세요.** 습관적으로 그걸 `source` 하면
@@ -148,7 +148,7 @@ rec.sh는 **파일 하나만 있어도 완결되게** 만들어져 있습니다.
 로그 헤더에 **어느 버전이 만든 기록인지** 찍힙니다.
 
 ```
-##### rec.sh v1.1.1 | session started: 2026-11-21 13:03:34 (/dev/tty1) #####
+##### rec.sh v1.2.0 | session started: 2026-11-21 13:03:34 (/dev/tty1) #####
 ```
 
 자동 업데이트 방식이라 시간이 지나면 "이 로그가 어떤 동작의 산출물인지"가
@@ -204,7 +204,7 @@ Resume which? [n]
 아래 구분선으로 표시되어 나중에 봐도 어디서 끊겼는지 알 수 있습니다.
 
 ```
-##### rec.sh v1.1.1 | session resumed: 2026-11-21 13:00:00 (/dev/tty1) #####
+##### rec.sh v1.2.0 | session resumed: 2026-11-21 13:00:00 (/dev/tty1) #####
 ```
 
 **로그 위치.** `$HOME/rec_logs/` 고정 절대 경로라 어느 디렉터리에서
@@ -241,35 +241,58 @@ run 'dmesg | tail -50 > /tmp/dmesg.txt; wc -l /tmp/dmesg.txt'
 쪼개버립니다. 그러면 첫 `|` 앞부분만 기록기에 전달되고 나머지는 로그에
 아예 남지 않습니다.
 
-### 따옴표를 빼먹으면 경고합니다
+### 따옴표를 빼먹으면 거부합니다
 
 이게 위험한 이유는 **에러가 안 나기 때문**입니다. 화면에는 제대로 걸러진
-결과가 보이는데, 로그에는 명령줄도 출력도 틀린 게 남습니다. 나중에 로그를
-열어볼 때야 — 장비를 이미 반납한 뒤일 수도 있고 — 발견됩니다.
+결과가 보이는데, 기록기에 도달한 건 첫 단계뿐입니다. 그대로 기록하면
+**아무도 치지 않은 명령줄 아래에 필터 안 걸린 전체 출력**이 증거로
+남습니다.
 
-그래서 `run`이 자기 stdout이 파이프인지 보고 그 자리에서 알려줍니다.
+그래서 `run`이 자기 stdout이 파이프인지 보고 그 줄을 거부합니다.
 
 ```
 $ run nvidia-smi -q | egrep -i "Serial|Bus"
-rec: WARNING  the shell split this line at '|' before run saw it.
-rec:          only the part before '|' is recorded, unfiltered.
-rec:          record it as one unit:
-rec:            run 'nvidia-smi -q | egrep -i "Serial|Bus"'
+rec: REFUSED   the shell split this line at '|' before run saw it.
+rec:           nothing was run, and nothing was recorded.
+rec:           retype it with the whole command quoted:
+rec:             run 'nvidia-smi -q | egrep -i "Serial|Bus"'
 ```
 
-**고친 명령을 그대로 보여주니** 복사해서 다시 실행하면 됩니다. 로그에도
-결함이 기록되어, 증거가 스스로 불완전함을 신고합니다.
+**아무것도 실행되지 않고 로그도 건드리지 않습니다.** 그래서 안내된 줄을
+다시 입력하는 것으로 끝입니다 — 되돌릴 상태도, 반쯤 실행된 명령도
+없습니다. 안내 문구는 명령에 이미 들어 있는 따옴표에 맞춰 바뀌므로,
+**보이는 그대로 입력하면 항상 동작**합니다.
 
-```
-##### INCOMPLETE: line was split at a pipe; output below is unfiltered #####
-```
+| 명령에 들어 있는 것 | 안내 형태 |
+|---|---|
+| 따옴표 없음 | `run 'cmd \| grep x'` |
+| `'...'` 있음 | `run "cmd \| grep 'x'"` |
+| `"..."` 있음 | `run 'cmd \| grep "x"'` |
 
-경고는 stderr로 나가므로 파이프로 넘어가는 출력을 오염시키지 않습니다.
-`run cmd > file` 같은 **정상적인 파일 리다이렉트는 경고하지 않습니다**
+메시지는 stderr로 나가므로 파이프로 넘어가는 출력을 오염시키지 않습니다.
+`run cmd > file` 같은 **정상적인 파일 리다이렉트는 거부하지 않습니다**
 (stdout이 FIFO인지로 구분).
 
-파이프라인의 뒷부분은 `run` 안에서 복구할 방법이 없습니다. 셸이 함수에
-전달조차 하지 않기 때문입니다. 그래서 자동으로 고치지 않고 알려만 줍니다.
+1.1.1까지는 그냥 실행하고 로그에 `##### INCOMPLETE ... #####` 표시만
+남겼습니다. 그러면 증거 파일에 틀린 항목이 남아 나중에 `rec-undo`로 또
+지워야 했습니다 — 기본 상태가 더러운 로그였습니다. 거부하는 쪽이 로그를
+깨끗하게 유지합니다.
+
+### 따옴표를 자동으로 붙여줄 수 없는 이유
+
+파이프라인의 뒷부분은 `run` 안에서 복구할 방법이 없습니다. 셸 함수가
+실행되는 시점에는 셸이 이미 줄을 파싱해서 쪼갰고, 뒷단 명령은 별도
+프로세스로 따로 시작된 상태입니다.
+
+더 앞에서 — Enter를 누른 직후, 셸이 파싱하기 전에 readline 단계에서 —
+따옴표를 붙이는 방법은 **실제로 동작하며 테스트도 했습니다.** 채택하지
+않은 이유는 **히스토리**입니다. 히스토리에 저장되는 건 고쳐 쓴 줄이므로,
+위쪽 화살표나 `Ctrl-R`로 불러오면 이미 감싸진 줄이 다시 들어가 따옴표가
+두 번 씌워지고 명령이 깨집니다. "이미 감싸진 줄"과 "감싸야 할 줄"을
+구분하려면 셸의 따옴표 해석을 스크립트 안에 다시 구현해야 합니다.
+
+여러 줄 입력(heredoc이나 줄 끝 `\`)도 그 방식에서는 깨집니다. 감싸버리면
+셸이 줄을 이어받지 않아서 뒷줄들이 독립 명령으로 실행됩니다.
 
 ### 꼭 기억할 따옴표 규칙
 

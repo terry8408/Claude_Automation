@@ -20,7 +20,7 @@
 # every log header, so a log always states which version produced it --
 # necessary because installations fetch this file from main and update
 # themselves silently.
-REC_VERSION="1.1.1"
+REC_VERSION="1.2.0"
 
 # ---- help ----
 rec-help() {
@@ -110,13 +110,21 @@ rec-help() {
   single argument is parsed as a command line:
       run '"/opt/my tool.sh" --flag'
 
-  Forgetting the quotes is not an error, it just records the wrong
-  thing: the shell hands 'run' only the part before '|', so the log
-  keeps that command with its output UNFILTERED and the rest of the
-  pipeline missing -- while the screen still looks correct. rec detects
-  this, prints the command you meant, and marks the log entry
-  INCOMPLETE. The tail of the pipeline cannot be recovered from inside
-  the function, so re-run it quoted.
+  Forgetting the quotes is caught and REFUSED. The shell hands 'run'
+  only the part before '|', and the tail of the pipeline cannot be
+  recovered from inside the function, so recording the first stage
+  alone would mean filing its unfiltered output as evidence under a
+  command line nobody typed. Instead:
+
+      $ run nvidia-smi -q | grep -i serial
+      rec: REFUSED   the shell split this line at '|' before run saw it.
+      rec:           nothing was run, and nothing was recorded.
+      rec:           retype it with the whole command quoted:
+      rec:             run 'nvidia-smi -q | grep -i serial'
+
+  Nothing ran and the log was not touched, so retyping the suggested
+  line is the whole fix. The quotes cannot be added for you: by the
+  time any shell function runs, the shell has already split the line.
 
 [Undo]  mistyped or wrong command recorded?
   rec-undo          shows the last 5 recorded commands with the first
@@ -349,50 +357,83 @@ __REC_FMT() {
   printf '%s' "${out# }"
 }
 
-# ---- unquoted-pipeline detector ----
+# ---- unquoted-pipeline guard ----
 # 'run cmd | grep x' without quotes is split by the shell before run is
 # called, so the tail of the pipeline never reaches this function and
-# cannot be recovered: what lands in the log is the first stage only,
-# with its output UNFILTERED. That is silent and the screen still looks
-# right, so the mistake would surface only when reading the log later.
-# Detect it and say so instead.
+# cannot be recovered. Only the first stage is left, and recording that
+# would put the wrong thing in the evidence log: the command's full
+# UNFILTERED output under a command line that is not what was typed.
+# The screen still looks right, so the mistake would surface only when
+# reading the log back.
+#
+# So refuse the line outright: run nothing, record nothing, and print
+# the quoted form to retype. Because nothing happened, retyping is the
+# whole fix -- no state to undo, no half-finished command.
+#
+# Earlier versions ran it anyway and tagged the entry INCOMPLETE. That
+# left a wrong entry in the log that had to be deleted with rec-undo
+# afterwards, so the evidence file was dirty by default.
+#
+# Auto-quoting the line instead is not possible: by the time any shell
+# function runs, the shell has already parsed and split the line. Doing
+# it earlier, from a readline binding on Enter, does work, but the
+# rewritten line is what lands in history, so recalling it with the up
+# arrow quotes it a second time and breaks it. Refusing is the honest
+# behaviour.
 #
 # A pipe is told apart from a plain file redirect ('run cmd > f', which
 # is legitimate) by testing stdout for a FIFO.
-__REC_PIPE_WARN() {
+#
+# Returns non-zero when it has refused the line.
+__REC_PIPE_GUARD() {
   [ -t 1 ] && return 0
   [ -p /dev/stdout ] || return 0
 
-  local typed=""
+  local typed="" body="" sug=""
   # Read-only use of history: recovering the text is safe, whereas
   # re-executing it would run commands twice.
   typed="$(HISTTIMEFORMAT= history 1 2>/dev/null \
            | sed 's/^[[:space:]]*[0-9][0-9]*[[:space:]]*//')"
-  {
-    echo "rec: WARNING  the shell split this line at '|' before run saw it."
-    echo "rec:          only the part before '|' is recorded, unfiltered."
-    case "$typed" in
-      run\ *\|*) echo "rec:          record it as one unit:"
-                 echo "rec:            run '${typed#run }'" ;;
-      *)         echo "rec:          quote the whole command: run 'cmd | ...'" ;;
-    esac
-  } >&2
 
-  # Straight to the file, not through the tee pipeline: anything written
-  # to stdout here would be fed to the downstream command.
-  printf '\n##### INCOMPLETE: line was split at a pipe; output below is unfiltered #####\n' \
-    >> "$RECLOG"
+  case "$typed" in
+    run\ *\|*)
+      body="${typed#run }"
+      case $body in
+        # A ' inside the command cannot sit inside '...' -- suggesting
+        # that would hand back the nested-quote form that cannot work.
+        *\'*) case $body in
+                *\"*) sug="run '${body//\'/\'\\\'\'}'" ;;  # both: splice
+                *)    sug="run \"$body\"" ;;               # only ': use "..."
+              esac ;;
+        *)    sug="run '$body'" ;;
+      esac ;;
+  esac
+
+  {
+    echo "rec: REFUSED   the shell split this line at '|' before run saw it."
+    echo "rec:           nothing was run, and nothing was recorded."
+    echo "rec:           retype it with the whole command quoted:"
+    if [ -n "$sug" ]; then
+      echo "rec:             $sug"
+    else
+      echo "rec:             run 'cmd | grep ...'"
+    fi
+  } >&2
+  return 1
 }
 
 # ---- record function ----
 run() {
+  # Refused lines stop here: nothing is executed and the log is left
+  # untouched, so there is nothing to clean up afterwards.
+  __REC_PIPE_GUARD || return 1
+
   local __rec_line
   if [ "$#" -eq 1 ]; then
     __rec_line="$1"              # already a command line: log it verbatim
   else
     __rec_line="$(__REC_FMT "$@")"
   fi
-  __REC_PIPE_WARN
   {
     printf '\n$ %s\n' "$__rec_line"    # command: straight from args (never corrupted)
     __REC_EXEC "$@" 2>&1 | __REC_STRIP # output: color/control chars stripped
@@ -530,7 +571,7 @@ rec-undo() {
 rec-off() {
   __REC_CLEAN_BAK "${REC_DIR:-${RECLOG%/*}}"
   unset RECLOG REC_VERSION
-  unset -f run __REC_EXEC __REC_FMT __REC_STRIP __REC_PIPE_WARN \
+  unset -f run __REC_EXEC __REC_FMT __REC_STRIP __REC_PIPE_GUARD \
            __REC_CLEAN_BAK rec-help rec-undo rec-off
   echo "recorder off (log files are kept on disk)"
 }
